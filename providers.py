@@ -182,21 +182,28 @@ class AIVerifier:
 
     def _chat(self, prompt: str, max_tokens: int = 4096) -> str:
         url = self.base_url if self.base_url.endswith("/chat/completions") else f"{self.base_url}/chat/completions"
-        try:
-            response = requests.post(
-                url,
-                headers={"Authorization": f"Bearer {self.api_key}", "Content-Type": "application/json"},
-                json={"model": self.model, "temperature": 0, "max_tokens": max_tokens, "messages": [{"role": "user", "content": prompt}]},
-                timeout=300,
-            )
-            response.raise_for_status()
-            message = response.json()["choices"][0].get("message", {})
-            content = message.get("content") or ""
-            if not content.strip():
-                content = message.get("reasoning_content") or ""
-            return content.strip()
-        except requests.RequestException as exc:
-            raise ProviderError(f"AI 调用失败：{exc}") from exc
+        headers = {"Authorization": f"Bearer {self.api_key}", "Content-Type": "application/json"}
+        messages = [{"role": "user", "content": prompt}]
+        last_error: requests.RequestException | None = None
+        # 混元 hy4/hy3 默认开启思考模式，会把思考过程占满输出、导致最终答案为空。
+        # 优先显式关闭思考；若模型不认识 thinking 参数则自动降级重试一次。
+        for thinking in ({"type": "disabled"}, None):
+            payload: dict[str, Any] = {"model": self.model, "temperature": 0, "max_tokens": max_tokens, "messages": messages}
+            if thinking is not None:
+                payload["thinking"] = thinking
+            try:
+                response = requests.post(url, headers=headers, json=payload, timeout=300)
+                if response.status_code == 400 and thinking is not None and "thinking" in (response.text or ""):
+                    continue
+                response.raise_for_status()
+                message = response.json()["choices"][0].get("message", {})
+                # 只取最终答案，绝不回退到 reasoning_content（那是思考过程，不是结果）
+                return (message.get("content") or "").strip()
+            except requests.RequestException as exc:
+                last_error = exc
+                if thinking is not None:
+                    continue
+        raise ProviderError(f"AI 调用失败：{last_error}")
 
     def refine_to_lyrics(self, primary: dict[str, Any], language: str) -> str | None:
         """把 ASR 识别文本整理成一句一句的歌词，保留重复段落。
@@ -216,7 +223,7 @@ class AIVerifier:
             "【必须严格遵守】\n"
             "1. 完整保留所有内容、一字不少：重复的段落（比如副歌会重复多遍）必须全部保留，绝不能合并、删除、省略或跳过任何句子。\n"
             "2. 不改变句子的先后顺序，不凭空添加原文里没有的内容。\n"
-            "3. 每行只放一句歌词；只输出歌词文本本身，不要编号、不要解释、不要 markdown 代码块。\n\n"
+            "3. 每行只放一句歌词；直接输出歌词文本本身，不要输出任何思考过程、开场白、解释、分析，也不要编号、不要 markdown 代码块。\n\n"
             f"语言：{language}。识别结果如下：\n{full_text}"
         )
         content = self._chat(prompt)
