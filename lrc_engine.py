@@ -130,6 +130,32 @@ def align_lyrics_to_tokens(lyrics: str, observed_tokens: list[Token]) -> list[Li
     return lines
 
 
+def segments_to_tokens(segments: Iterable[dict[str, Any]]) -> list[Token]:
+    """把 ASR 分段展开成字符级 token 序列，供歌词对齐使用。
+
+    有字/词级时间戳时直接拆分；没有时（如混元按分句返回）按分句时间区间对字符做等分插值。
+    """
+    tokens: list[Token] = []
+    for segment in segments:
+        words = segment.get("words") or segment.get("tokens") or []
+        word_tokens = provider_words_to_tokens(words, character_level=True)
+        if word_tokens:
+            tokens.extend(word_tokens)
+            continue
+        text = str(segment.get("text", "")).strip()
+        if not text:
+            continue
+        start_field = "start_ms" if "start_ms" in segment else "start"
+        end_field = "end_ms" if "end_ms" in segment else "end"
+        start_value = segment.get(start_field, 0)
+        end_value = segment.get(end_field, start_value + (1000 if end_field.endswith("_ms") else 1))
+        start = _time_to_ms(start_value, start_field)
+        end = _time_to_ms(end_value, end_field)
+        content = [char for char in text if _is_content_char(char)]
+        tokens.extend(_interpolate_token(i, len(content), start, end, char) for i, char in enumerate(content))
+    return tokens
+
+
 def segments_to_lines(segments: Iterable[dict[str, Any]], character_level: bool = True) -> list[Line]:
     lines: list[Line] = []
     for segment in segments:
@@ -185,17 +211,15 @@ def normalize_provider_result(result: dict[str, Any], lyrics: str = "", provider
     warnings: list[str] = list(result.get("warnings", []))
     segments = result.get("segments", [])
     if lyrics.strip():
-        observed = []
-        for segment in segments:
-            observed.extend(provider_words_to_tokens(segment.get("words", []), character_level=True))
+        observed = segments_to_tokens(segments)
         if observed:
             lines = align_lyrics_to_tokens(lyrics, observed)
-            warnings.append("原歌词通过序列匹配映射到识别时间轴，未匹配字符已插值并标记 estimated。")
+            warnings.append("歌词已通过序列匹配映射到识别时间轴，未匹配字符会插值并标记 estimated。")
         else:
             lines = []
-            warnings.append("云端结果没有返回字词时间戳，无法进行逐字对齐。")
+            warnings.append("识别结果没有可用时间戳，无法进行对齐。")
     else:
         lines = segments_to_lines(segments, character_level=True)
-        warnings.append("未提供原歌词，字符时间由词级时间区间拆分得到，建议试听复核。")
+        warnings.append("未提供歌词，字符时间由分句/词级区间拆分得到，建议试听复核。")
     return lines, warnings
 

@@ -197,15 +197,21 @@ async def generate(
 
         verify_base, verify_key, verify_model = resolve_verify(settings)
         verifier = AIVerifier(verify_base, verify_key, verify_model)
+        refined_lyrics = ""
         if settings.get("verify_enabled") and verifier.enabled():
             try:
-                raw = verifier.verify(raw, alternate, language)
+                refined_lyrics = verifier.refine_to_lyrics(raw, language) or ""
+                if refined_lyrics.strip():
+                    pipeline_warnings.append("已用 AI 把识别结果整理成逐句歌词并修正错别字，重复段落已完整保留。")
+                else:
+                    pipeline_warnings.append("AI 未返回有效的整理结果，使用 ASR 原始分句。")
             except ProviderError as exc:
-                pipeline_warnings.append(f"AI 文本复核未生效，继续使用 ASR 原始结果：{exc}")
+                pipeline_warnings.append(f"AI 文本整理未生效，继续使用 ASR 原始结果：{exc}")
         elif settings.get("verify_enabled"):
             pipeline_warnings.append("未配置 AI 复核接口，当前仅使用 ASR 原始结果。")
 
-        lines, warnings = normalize_provider_result(raw, lyrics=lyrics, provider=raw.get("provider", provider))
+        final_lyrics = lyrics if lyrics.strip() else refined_lyrics.strip()
+        lines, warnings = normalize_provider_result(raw, lyrics=final_lyrics, provider=raw.get("provider", provider))
         warnings.extend(item for item in pipeline_warnings if item not in warnings)
         if not lines:
             raise ProviderError("没有得到可导出的时间轴。请检查音频是否含有人声，或检查 ASR 配置。")

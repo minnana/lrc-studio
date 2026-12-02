@@ -170,7 +170,7 @@ class VocalSeparator:
 
 
 class AIVerifier:
-    """让文本模型比较两次 ASR 候选，只修正文案，不改时间点。"""
+    """用文本模型做歌词整理与纠错：分句、修正错别字、保留重复段落。"""
 
     def __init__(self, base_url: str, api_key: str, model: str):
         self.base_url = base_url.rstrip("/")
@@ -179,6 +179,48 @@ class AIVerifier:
 
     def enabled(self) -> bool:
         return bool(self.base_url and self.api_key and self.model)
+
+    def _chat(self, prompt: str, max_tokens: int = 4096) -> str:
+        url = self.base_url if self.base_url.endswith("/chat/completions") else f"{self.base_url}/chat/completions"
+        try:
+            response = requests.post(
+                url,
+                headers={"Authorization": f"Bearer {self.api_key}", "Content-Type": "application/json"},
+                json={"model": self.model, "temperature": 0, "max_tokens": max_tokens, "messages": [{"role": "user", "content": prompt}]},
+                timeout=300,
+            )
+            response.raise_for_status()
+            message = response.json()["choices"][0].get("message", {})
+            content = message.get("content") or ""
+            if not content.strip():
+                content = message.get("reasoning_content") or ""
+            return content.strip()
+        except requests.RequestException as exc:
+            raise ProviderError(f"AI 调用失败：{exc}") from exc
+
+    def refine_to_lyrics(self, primary: dict[str, Any], language: str) -> str | None:
+        """把 ASR 识别文本整理成一句一句的歌词，保留重复段落。
+
+        返回整理后的歌词文本（一行一句），供程序对齐回识别时间轴；失败返回 None。
+        """
+        if not self.enabled():
+            return None
+        segments_text = [str(s.get("text", "")).strip() for s in primary.get("segments", [])]
+        segments_text = [text for text in segments_text if text]
+        if not segments_text:
+            return None
+        full_text = "\n".join(segments_text)
+        prompt = (
+            "你是歌词整理助手。下面是一段歌曲的语音识别结果，识别可能把多句歌词并成了一句，也可能有错别字、漏字。\n"
+            "请把它整理成规范歌词：像普通歌词一样一句一行、自然断句；同时修正明显的错别字和同音字。\n"
+            "【必须严格遵守】\n"
+            "1. 完整保留所有内容、一字不少：重复的段落（比如副歌会重复多遍）必须全部保留，绝不能合并、删除、省略或跳过任何句子。\n"
+            "2. 不改变句子的先后顺序，不凭空添加原文里没有的内容。\n"
+            "3. 每行只放一句歌词；只输出歌词文本本身，不要编号、不要解释、不要 markdown 代码块。\n\n"
+            f"语言：{language}。识别结果如下：\n{full_text}"
+        )
+        content = self._chat(prompt)
+        return content or None
 
     def verify(self, primary: dict[str, Any], alternate: dict[str, Any] | None, language: str) -> dict[str, Any]:
         if not self.enabled():
@@ -192,21 +234,7 @@ class AIVerifier:
             f"语言是 {language}。候选 A：{json.dumps(primary_text, ensure_ascii=False)}。"
             f"候选 B：{json.dumps(alternate_text, ensure_ascii=False)}。"
         )
-        url = self.base_url if self.base_url.endswith("/chat/completions") else f"{self.base_url}/chat/completions"
-        try:
-            response = requests.post(
-                url,
-                headers={"Authorization": f"Bearer {self.api_key}", "Content-Type": "application/json"},
-                json={"model": self.model, "temperature": 0, "max_tokens": 2048, "messages": [{"role": "user", "content": prompt}]},
-                timeout=180,
-            )
-            response.raise_for_status()
-            message = response.json()["choices"][0].get("message", {})
-            content = message.get("content") or ""
-            if not content.strip():
-                content = message.get("reasoning_content") or ""
-        except requests.RequestException as exc:
-            raise ProviderError(f"AI 复核调用失败：{exc}") from exc
+        content = self._chat(prompt, max_tokens=2048)
         corrected = self._extract_json(content)
         if corrected is None:
             raise ProviderError("AI 复核没有返回可解析的 JSON，本次跳过文本纠错，时间轴仍可用。")
