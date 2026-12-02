@@ -39,6 +39,8 @@ class FasterWhisperProvider:
         model_name = model or _env("WHISPER_MODEL", "small")
         device = _env("WHISPER_DEVICE", "auto")
         compute_type = _env("WHISPER_COMPUTE_TYPE", "auto")
+        device = _env("WHISPER_DEVICE", "auto")
+        compute_type = _env("WHISPER_COMPUTE_TYPE", "auto")
         if device == "auto":
             device = "cuda" if _cuda_available() else "cpu"
         if compute_type == "auto":
@@ -70,6 +72,65 @@ class FasterWhisperProvider:
                 })
             output.append({"text": segment.text, "start": segment.start, "end": segment.end, "words": words})
         return {"segments": output, "provider": self.name}
+
+
+def _content_chars(text: str) -> list[str]:
+    """返回文本中属于「字/词」的字符（字母、数字、汉字），去掉标点和空白。"""
+    import unicodedata
+    return [char for char in text if unicodedata.category(char)[0] in {"L", "N"}]
+
+
+class QwenForcedAlignerProvider:
+    """阿里云通义千问 Qwen3-ForcedAligner：按已知歌词做强制对齐，逐字定位时间，不识别内容。"""
+
+    name = "qwen-forced-aligner"
+    _model = None
+
+    def align(self, audio_path: Path, lyrics: str, language: str = "Chinese") -> dict[str, Any]:
+        try:
+            import torch
+            from qwen_asr import Qwen3ForcedAligner
+        except ImportError as exc:
+            raise ProviderError("强制对齐需要 qwen-asr。请先执行 pip install qwen-asr。") from exc
+
+        # Qwen3-ForcedAligner 是较新模型，国内镜像可能未同步，显式用官方 HuggingFace
+        os.environ["HF_ENDPOINT"] = os.environ.get("HF_ENDPOINT_OVERRIDE") or "https://huggingface.co"
+
+        if QwenForcedAlignerProvider._model is None:
+            QwenForcedAlignerProvider._model = Qwen3ForcedAligner.from_pretrained(
+                "Qwen/Qwen3-ForcedAligner-0.6B",
+                dtype=torch.float32,
+                device_map="cpu",
+            )
+        model = QwenForcedAlignerProvider._model
+
+        results = model.align(audio=str(audio_path), text=lyrics, language=language)
+        # 收集字符级 token（强制对齐已逐字定位，标点自动跳过）
+        chars: list[dict[str, Any]] = []
+        for sample in results:
+            for item in sample:
+                chars.append({"text": item.text, "start": item.start_time, "end": item.end_time})
+
+        # 按歌词行聚合字符 token
+        segments: list[dict[str, Any]] = []
+        cursor = 0
+        for line in lyrics.splitlines():
+            stripped = line.strip()
+            if not stripped:
+                continue
+            content = _content_chars(stripped)
+            if not content:
+                continue
+            line_chars = chars[cursor : cursor + len(content)]
+            cursor += len(content)
+            if line_chars:
+                segments.append({
+                    "text": stripped,
+                    "start": line_chars[0]["start"],
+                    "end": line_chars[-1]["end"],
+                    "words": [{"text": c["text"], "start": c["start"], "end": c["end"]} for c in line_chars],
+                })
+        return {"segments": segments, "provider": self.name}
 
 
 class OpenAICompatibleProvider:

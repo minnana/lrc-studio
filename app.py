@@ -11,8 +11,8 @@ import uuid
 from fastapi import FastAPI, File, Form, HTTPException, UploadFile
 from fastapi.responses import HTMLResponse, JSONResponse
 
-from lrc_engine import export_enhanced_lrc, export_json, export_standard_lrc, normalize_provider_result
-from providers import FasterWhisperProvider, ProviderError
+from lrc_engine import export_enhanced_lrc, export_json, export_standard_lrc, segments_to_lines
+from providers import ProviderError, QwenForcedAlignerProvider
 
 try:
     from dotenv import load_dotenv
@@ -113,13 +113,12 @@ async def update_settings(payload: dict) -> dict:
 async def generate(
     audio: UploadFile = File(...),
     lyrics: str = Form(""),
-    model: str = Form("small"),
 ) -> JSONResponse:
     extension = Path(audio.filename or "audio.bin").suffix.lower() or ".bin"
     if extension not in {".mp3", ".wav", ".flac", ".m4a", ".ogg", ".aac", ".mp4", ".mov"}:
         raise HTTPException(status_code=400, detail="不支持的音频格式。请上传 mp3、wav、flac、m4a、ogg 或 aac。")
     if not lyrics.strip():
-        raise HTTPException(status_code=400, detail="请先上传歌词：本地打轴需要歌词文本。")
+        raise HTTPException(status_code=400, detail="请先上传歌词：歌词打轴需要歌词文本。")
     job_dir = RUNTIME / uuid.uuid4().hex
     job_dir.mkdir(parents=True, exist_ok=True)
     audio_path = job_dir / f"input{extension}"
@@ -127,20 +126,19 @@ async def generate(
         with audio_path.open("wb") as output:
             shutil.copyfileobj(audio.file, output)
 
-        whisper = FasterWhisperProvider()
-        # 用歌词作为初始提示引导本地 Whisper 转写，得到贴近歌词的词级时间轴，再精确对齐歌词
-        raw = whisper.transcribe(audio_path, language="zh", prompt=lyrics, model=model)
-
-        lines, warnings = normalize_provider_result(raw, lyrics=lyrics, provider=raw.get("provider", "local"))
-        warnings.append("已用本地 Whisper 按上传歌词对齐时间，未识别歌词内容。")
+        aligner = QwenForcedAlignerProvider()
+        # Qwen3-ForcedAligner 按已知歌词做强制对齐，逐字定位时间，不识别内容
+        raw = aligner.align(audio_path, lyrics)
+        lines = segments_to_lines(raw["segments"])
+        warnings = ["已用 Qwen3-ForcedAligner 按上传歌词逐字对齐时间，未识别歌词内容。"]
         if not lines:
             raise ProviderError("没有得到可导出的时间轴，请检查音频和歌词是否匹配。")
         standard = export_standard_lrc(lines)
         enhanced = export_enhanced_lrc(lines)
-        structured = export_json(lines, provider=raw.get("provider", "local"), warnings=warnings)
+        structured = export_json(lines, provider=raw.get("provider", "qwen-forced-aligner"), warnings=warnings)
         return JSONResponse({
             "filename": Path(audio.filename or "audio").stem,
-            "provider": raw.get("provider", "local"),
+            "provider": raw.get("provider", "qwen-forced-aligner"),
             "standard_lrc": standard,
             "enhanced_lrc": enhanced,
             "json": structured,
