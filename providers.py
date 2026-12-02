@@ -25,24 +25,35 @@ def _env(name: str, default: str = "") -> str:
 
 class FasterWhisperProvider:
     name = "local-faster-whisper"
+    _model_cache: dict[tuple[str, str, str], Any] = {}
 
-    def transcribe(self, audio_path: Path, language: str = "zh") -> dict[str, Any]:
+    def transcribe(self, audio_path: Path, language: str = "zh", prompt: str = "", model: str = "") -> dict[str, Any]:
         try:
             from faster_whisper import WhisperModel
         except ImportError as exc:
-            raise ProviderError("本地模式需要 faster-whisper。请先执行 pip install -r requirements.txt。") from exc
+            raise ProviderError("本地模式需要 faster-whisper。请先执行 pip install -r requirements-local.txt。") from exc
 
-        model_name = _env("WHISPER_MODEL", "small")
+        # 默认用国内镜像下载模型（海外用户可用 HF_ENDPOINT 环境变量覆盖）
+        os.environ.setdefault("HF_ENDPOINT", "https://hf-mirror.com")
+
+        model_name = model or _env("WHISPER_MODEL", "small")
         device = _env("WHISPER_DEVICE", "auto")
         compute_type = _env("WHISPER_COMPUTE_TYPE", "auto")
         if device == "auto":
             device = "cuda" if _cuda_available() else "cpu"
         if compute_type == "auto":
             compute_type = "float16" if device == "cuda" else "int8"
-        model = WhisperModel(model_name, device=device, compute_type=compute_type)
+        cache_key = (model_name, device, compute_type)
+        if cache_key not in self._model_cache:
+            self._model_cache[cache_key] = WhisperModel(model_name, device=device, compute_type=compute_type)
+        model = self._model_cache[cache_key]
+
+        # 歌词作为初始提示，引导 Whisper 倾向输出正确歌词；提示过长会被截断到 200 字
+        initial_prompt = prompt.strip()[:200] if prompt and prompt.strip() else None
         segments, _ = model.transcribe(
             str(audio_path),
             language=None if language == "auto" else language,
+            initial_prompt=initial_prompt,
             vad_filter=True,
             word_timestamps=True,
             condition_on_previous_text=False,

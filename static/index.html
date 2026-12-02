@@ -15,33 +15,28 @@
     .hint { font-size: 12px; line-height: 1.6; color: #8f9bb5; } .status { margin-top: 12px; color: #ffcf74; white-space: pre-wrap; }
     .tabs { display: flex; gap: 8px; margin-bottom: 10px; } .tab { width: auto; margin: 0; padding: 8px 12px; background: #26324b; } .tab.active { background: #668cff; }
     pre { min-height: 470px; max-height: 650px; overflow: auto; white-space: pre-wrap; word-break: break-word; background: #0c1019; border-radius: 10px; padding: 16px; line-height: 1.7; }
-    .download, .secondary { background: #26324b; margin-top: 10px; } .stats { color:#aab6d0; font-size: 13px; }
-    details { margin-top: 18px; border-top: 1px solid #33405b; padding-top: 14px; } summary { cursor: pointer; color: #c8d5ef; } .settings-grid { display: grid; gap: 8px; }
+    .download { background: #26324b; margin-top: 10px; } .stats { color:#aab6d0; font-size: 13px; }
     @media(max-width: 800px) { .grid { grid-template-columns: 1fr; } }
   </style>
 </head>
 <body>
   <h1>LRC Studio</h1>
-  <p>上传音频 + 歌词，用火山引擎「自动字幕打轴」给歌词精确配时间，生成标准 LRC。不识别歌词内容、零遗漏、零臆造。</p>
+  <p>上传音频 + 歌词，本地 Whisper 按歌词精确配时间，生成标准 LRC。不依赖云端、零遗漏、零臆造。</p>
   <div class="grid">
     <section class="card">
       <label>音频文件</label>
       <input id="audio" type="file" accept="audio/*,video/mp4,video/quicktime">
       <label>歌词（必填，一行一句，重复段落照抄）</label>
       <textarea id="lyrics" placeholder="把歌词粘贴到这里，一行一句。例如：&#10;想用一杯Latte把你灌醉&#10;好让你能多爱我一点&#10;……"></textarea>
+      <label>识别模型</label>
+      <select id="model">
+        <option value="small" selected>small（快，精度一般）</option>
+        <option value="medium">medium（较慢，更准）</option>
+        <option value="large-v3">large-v3（最慢，最准）</option>
+      </select>
       <button id="generate">开始生成</button>
       <div id="status" class="status"></div>
-      <details>
-        <summary>后台设置（火山引擎）</summary>
-        <div class="settings-grid">
-          <label>火山引擎 AppID</label><input id="s_volcengine_appid">
-          <label>火山引擎 Access Token</label><input id="s_volcengine_authorization" type="password">
-          <label>火山引擎 Resource-Id（可留空）</label><input id="s_volcengine_resource_id">
-          <button class="secondary" id="save_settings">保存后台设置</button>
-          <div id="settings_status" class="status"></div>
-        </div>
-      </details>
-      <p class="hint">AppID 和 Access Token 在火山引擎「豆包语音 → 旧版控制台 → 应用管理 → 自动字幕打轴」里获取。密钥只保存在本机 settings.json，接口返回时会隐藏。</p>
+      <p class="hint">首次使用会自动下载模型（small 约 460MB，medium 约 1.5GB，large-v3 约 3GB）。模型越大越准但越慢。</p>
     </section>
     <section class="card">
       <div class="stats" id="stats">等待处理</div>
@@ -60,28 +55,16 @@
   document.querySelectorAll('.tab').forEach(btn => btn.addEventListener('click', () => {
     document.querySelectorAll('.tab').forEach(x => x.classList.remove('active')); btn.classList.add('active'); currentTab = btn.dataset.tab; if (latest) $('result').textContent = latest[currentTab];
   }));
-  async function loadSettings() {
-    const r = await fetch('/api/settings'); const s = await r.json();
-    $('s_volcengine_appid').value = s.volcengine_appid || '';
-    $('s_volcengine_authorization').value = s.volcengine_authorization || '';
-    $('s_volcengine_resource_id').value = s.volcengine_resource_id || '';
-  }
-  $('save_settings').addEventListener('click', async () => {
-    const payload = { volcengine_appid: $('s_volcengine_appid').value, volcengine_authorization: $('s_volcengine_authorization').value, volcengine_resource_id: $('s_volcengine_resource_id').value };
-    const r = await fetch('/api/settings', { method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(payload) });
-    $('settings_status').textContent = r.ok ? '后台设置已保存。' : '保存失败。'; if (r.ok) loadSettings();
-  });
   $('generate').addEventListener('click', async () => {
     const file = $('audio').files[0];
     if (!file) { $('status').textContent = '请先选择音频文件。'; return; }
     if (!$('lyrics').value.trim()) { $('status').textContent = '请先粘贴歌词。'; return; }
-    const form = new FormData(); form.append('audio', file); form.append('lyrics', $('lyrics').value);
-    $('generate').disabled = true; $('status').textContent = '正在用火山引擎打轴，歌曲越长等待时间越久……';
+    const form = new FormData(); form.append('audio', file); form.append('lyrics', $('lyrics').value); form.append('model', $('model').value);
+    $('generate').disabled = true; $('status').textContent = '正在本地转写并对齐歌词，首次要下载模型，歌曲越长越慢……';
     try { const response = await fetch('/api/generate', { method: 'POST', body: form }); const data = await response.json(); if (!response.ok) throw new Error(data.detail || '处理失败'); latest = data; $('result').textContent = latest[currentTab]; $('stats').textContent = `${data.provider} · ${data.line_count} 行 · ${data.token_count} 个字符时间点`; $('status').textContent = (data.warnings || []).join('\n'); }
     catch (error) { $('status').textContent = error.message; } finally { $('generate').disabled = false; }
   });
   $('download').addEventListener('click', () => { if (!latest) return; const ext = currentTab === 'json' ? 'json' : 'lrc'; const blob = new Blob([latest[currentTab]], {type: 'text/plain;charset=utf-8'}); const url = URL.createObjectURL(blob); const a = document.createElement('a'); a.href = url; a.download = `${latest.filename || 'lyrics'}_${currentTab}.${ext}`; a.click(); URL.revokeObjectURL(url); });
-  loadSettings();
 </script>
 </body>
 </html>
