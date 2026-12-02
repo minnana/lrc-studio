@@ -1,0 +1,2 @@
+# 本地 ASR，可选。首次运行会下载 Whisper 模型。
+faster-whisper>=1.1,<2

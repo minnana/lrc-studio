@@ -1,0 +1,105 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>LRC Studio</title>
+  <style>
+    :root { color-scheme: dark; font-family: Inter, "Microsoft YaHei", sans-serif; background: #10131a; color: #ecf2ff; }
+    body { max-width: 1160px; margin: 0 auto; padding: 42px 24px; background: radial-gradient(circle at 80% 0%, #20335f 0, #10131a 45%); min-height: 100vh; }
+    h1 { margin: 0 0 8px; font-size: 34px; letter-spacing: -1px; } p { color: #aab6d0; }
+    .grid { display: grid; grid-template-columns: 390px 1fr; gap: 18px; margin-top: 28px; }
+    .card { background: rgba(24,30,45,.88); border: 1px solid #2c3852; border-radius: 16px; padding: 20px; box-shadow: 0 18px 60px #0003; }
+    label { display: block; font-size: 13px; color: #aab6d0; margin: 14px 0 7px; } input, select, textarea, button { width: 100%; box-sizing: border-box; border-radius: 10px; border: 1px solid #3a496a; background: #121827; color: #eff4ff; padding: 11px 12px; font: inherit; } textarea { min-height: 170px; resize: vertical; }
+    button { background: #668cff; border: 0; cursor: pointer; font-weight: 700; margin-top: 18px; } button:disabled { opacity: .5; cursor: wait; }
+    .hint { font-size: 12px; line-height: 1.6; color: #8f9bb5; } .status { margin-top: 12px; color: #ffcf74; white-space: pre-wrap; }
+    .tabs { display: flex; gap: 8px; margin-bottom: 10px; } .tab { width: auto; margin: 0; padding: 8px 12px; background: #26324b; } .tab.active { background: #668cff; }
+    pre { min-height: 470px; max-height: 650px; overflow: auto; white-space: pre-wrap; word-break: break-word; background: #0c1019; border-radius: 10px; padding: 16px; line-height: 1.7; }
+    .download, .secondary { background: #26324b; margin-top: 10px; } .stats { color:#aab6d0; font-size: 13px; }
+    details { margin-top: 18px; border-top: 1px solid #33405b; padding-top: 14px; } summary { cursor: pointer; color: #c8d5ef; } .settings-grid { display: grid; gap: 8px; }
+    @media(max-width: 800px) { .grid { grid-template-columns: 1fr; } }
+  </style>
+</head>
+<body>
+  <h1>LRC Studio</h1>
+  <p>只上传歌曲也可以自动生成标准整行 LRC。程序会按识别质量决定是否做人声分离复核，并可调用 AI 复核错别字。</p>
+  <div class="grid">
+    <section class="card">
+      <label>音频文件</label>
+      <input id="audio" type="file" accept="audio/*,video/mp4,video/quicktime">
+      <label>识别方式</label>
+      <select id="provider">
+        <option value="auto">按后台设置自动选择</option>
+        <option value="local">本地 faster-whisper</option>
+        <option value="openai">后台配置的兼容 OpenAI ASR</option>
+        <option value="tencent">腾讯混元 Hy ASR</option>
+        <option value="volcengine">火山引擎 ATA 唱歌打轴（需要原歌词）</option>
+      </select>
+      <label>语言</label>
+      <select id="language"><option value="zh">中文</option><option value="en">英语</option><option value="auto">自动识别</option></select>
+      <label>原歌词（可选）</label>
+      <textarea id="lyrics" placeholder="只上传歌曲时可以留空。有原歌词时，云端打轴和文本复核会更准确。"></textarea>
+      <label><input id="separation" type="checkbox" checked style="width:auto"> 识别质量不足时自动做人声分离再识别</label>
+      <button id="generate">开始生成</button>
+      <div id="status" class="status"></div>
+      <details>
+        <summary>后台设置</summary>
+        <div class="settings-grid">
+          <label>默认 ASR Provider</label><select id="s_asr_provider"><option value="auto">自动选择（有混元 Key 时优先混元）</option><option value="local">本地 faster-whisper</option><option value="openai">兼容 OpenAI ASR</option><option value="tencent">腾讯混元 Hy ASR</option><option value="volcengine">火山引擎 ATA</option></select>
+          <label>ASR API 地址</label><input id="s_asr_base_url" placeholder="https://api.example.com/v1">
+          <label>ASR API Key</label><input id="s_asr_api_key" type="password">
+          <label>ASR 模型</label><input id="s_asr_model" placeholder="whisper-1">
+          <label>腾讯混元 API 地址</label><input id="s_tencent_api_url" placeholder="https://tokenhub.tencentmaas.com/v1/wand/asrproxy/sync_transcribe">
+          <label>腾讯混元 API Key</label><input id="s_tencent_api_key" type="password">
+          <label>腾讯混元模型</label><input id="s_tencent_model" placeholder="hy-asr-3.0-preview">
+          <label>火山引擎 AppID</label><input id="s_volcengine_appid">
+          <label>火山引擎 Authorization</label><input id="s_volcengine_authorization" type="password">
+          <label>火山引擎 Resource-Id</label><input id="s_volcengine_resource_id">
+          <label>AI 复核 API 地址</label><input id="s_verify_base_url" placeholder="https://tokenhub.tencentmaas.com/v1">
+          <label>AI 复核 API Key（留空则复用腾讯混元 Key）</label><input id="s_verify_api_key" type="password">
+          <label>AI 复核模型</label><input id="s_verify_model" placeholder="hy4 / hy3 / 其他兼容 OpenAI 的文本模型">
+          <label><input id="s_verify_enabled" type="checkbox" checked style="width:auto"> 启用 AI 文本复核</label>
+          <button class="secondary" id="save_settings">保存后台设置</button>
+          <div id="settings_status" class="status"></div>
+        </div>
+      </details>
+      <p class="hint">本地模式第一次运行会下载模型。API Key 只保存在本机 settings.json，接口返回时会隐藏密钥。腾讯混元 ASR 需在腾讯云 TokenHub 控制台开启「在线推理服务」后付费才能调用。</p>
+    </section>
+    <section class="card">
+      <div class="stats" id="stats">等待处理</div>
+      <div class="tabs">
+        <button class="tab active" data-tab="standard_lrc">标准 LRC</button>
+        <button class="tab" data-tab="enhanced_lrc">逐字增强 LRC</button>
+        <button class="tab" data-tab="json">JSON</button>
+      </div>
+      <pre id="result">生成结果会显示在这里。</pre>
+      <button class="download" id="download">下载当前结果</button>
+    </section>
+  </div>
+<script>
+  let latest = null; let currentTab = 'standard_lrc';
+  const $ = id => document.getElementById(id);
+  document.querySelectorAll('.tab').forEach(btn => btn.addEventListener('click', () => {
+    document.querySelectorAll('.tab').forEach(x => x.classList.remove('active')); btn.classList.add('active'); currentTab = btn.dataset.tab; if (latest) $('result').textContent = latest[currentTab];
+  }));
+  async function loadSettings() {
+    const r = await fetch('/api/settings'); const s = await r.json();
+    $('s_asr_provider').value = s.asr_provider; $('s_asr_base_url').value = s.asr_base_url || ''; $('s_asr_api_key').value = s.asr_api_key || ''; $('s_asr_model').value = s.asr_model || ''; $('s_tencent_api_url').value = s.tencent_api_url || ''; $('s_tencent_api_key').value = s.tencent_api_key || ''; $('s_tencent_model').value = s.tencent_model || ''; $('s_volcengine_appid').value = s.volcengine_appid || ''; $('s_volcengine_authorization').value = s.volcengine_authorization || ''; $('s_volcengine_resource_id').value = s.volcengine_resource_id || '';
+    $('s_verify_base_url').value = s.verify_base_url || ''; $('s_verify_api_key').value = s.verify_api_key || ''; $('s_verify_model').value = s.verify_model || ''; $('s_verify_enabled').checked = !!s.verify_enabled;
+  }
+  $('save_settings').addEventListener('click', async () => {
+    const payload = { asr_provider: $('s_asr_provider').value, asr_base_url: $('s_asr_base_url').value, asr_api_key: $('s_asr_api_key').value, asr_model: $('s_asr_model').value, tencent_api_url: $('s_tencent_api_url').value, tencent_api_key: $('s_tencent_api_key').value, tencent_model: $('s_tencent_model').value, volcengine_appid: $('s_volcengine_appid').value, volcengine_authorization: $('s_volcengine_authorization').value, volcengine_resource_id: $('s_volcengine_resource_id').value, verify_base_url: $('s_verify_base_url').value, verify_api_key: $('s_verify_api_key').value, verify_model: $('s_verify_model').value, verify_enabled: $('s_verify_enabled').checked, use_vocal_separation: true };
+    const r = await fetch('/api/settings', { method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(payload) }); $('settings_status').textContent = r.ok ? '后台设置已保存。' : '保存失败。'; if (r.ok) loadSettings();
+  });
+  $('generate').addEventListener('click', async () => {
+    const file = $('audio').files[0]; if (!file) { $('status').textContent = '请先选择音频文件。'; return; }
+    const form = new FormData(); form.append('audio', file); form.append('lyrics', $('lyrics').value); form.append('provider', $('provider').value); form.append('language', $('language').value); form.append('use_vocal_separation', $('separation').checked ? '1' : '0');
+    $('generate').disabled = true; $('status').textContent = '正在识别和复核，歌曲越长等待时间越久……';
+    try { const response = await fetch('/api/generate', { method: 'POST', body: form }); const data = await response.json(); if (!response.ok) throw new Error(data.detail || '处理失败'); latest = data; $('result').textContent = latest[currentTab]; $('stats').textContent = `${data.provider} · ${data.line_count} 行 · ${data.token_count} 个字符时间点`; $('status').textContent = (data.warnings || []).join('\n'); }
+    catch (error) { $('status').textContent = error.message; } finally { $('generate').disabled = false; }
+  });
+  $('download').addEventListener('click', () => { if (!latest) return; const ext = currentTab === 'json' ? 'json' : 'lrc'; const blob = new Blob([latest[currentTab]], {type: 'text/plain;charset=utf-8'}); const url = URL.createObjectURL(blob); const a = document.createElement('a'); a.href = url; a.download = `${latest.filename || 'lyrics'}_${currentTab}.${ext}`; a.click(); URL.revokeObjectURL(url); });
+  loadSettings();
+</script>
+</body>
+</html>

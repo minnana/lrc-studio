@@ -1,0 +1,312 @@
+"""ASR/歌词打轴 Provider。云端密钥只从环境变量读取。"""
+
+from __future__ import annotations
+
+import json
+import base64
+import os
+from pathlib import Path
+import subprocess
+import sys
+import time
+from typing import Any
+from urllib.parse import urlencode
+
+import requests
+
+
+class ProviderError(RuntimeError):
+    pass
+
+
+def _env(name: str, default: str = "") -> str:
+    return os.getenv(name, default).strip()
+
+
+class FasterWhisperProvider:
+    name = "local-faster-whisper"
+
+    def transcribe(self, audio_path: Path, language: str = "zh") -> dict[str, Any]:
+        try:
+            from faster_whisper import WhisperModel
+        except ImportError as exc:
+            raise ProviderError("本地模式需要 faster-whisper。请先执行 pip install -r requirements.txt。") from exc
+
+        model_name = _env("WHISPER_MODEL", "small")
+        device = _env("WHISPER_DEVICE", "auto")
+        compute_type = _env("WHISPER_COMPUTE_TYPE", "auto")
+        if device == "auto":
+            device = "cuda" if _cuda_available() else "cpu"
+        if compute_type == "auto":
+            compute_type = "float16" if device == "cuda" else "int8"
+        model = WhisperModel(model_name, device=device, compute_type=compute_type)
+        segments, _ = model.transcribe(
+            str(audio_path),
+            language=None if language == "auto" else language,
+            vad_filter=True,
+            word_timestamps=True,
+            condition_on_previous_text=False,
+        )
+        output: list[dict[str, Any]] = []
+        for segment in segments:
+            words = []
+            for word in segment.words or []:
+                words.append({
+                    "text": word.word,
+                    "start": word.start,
+                    "end": word.end,
+                    "confidence": getattr(word, "probability", None),
+                })
+            output.append({"text": segment.text, "start": segment.start, "end": segment.end, "words": words})
+        return {"segments": output, "provider": self.name}
+
+
+class OpenAICompatibleProvider:
+    """调用兼容 OpenAI 音频转写接口的服务，例如部分云端 ASR 网关。"""
+
+    def __init__(self, base_url: str, api_key: str, model: str):
+        self.base_url = base_url.rstrip("/")
+        self.api_key = api_key
+        self.model = model
+        self.name = f"openai-compatible:{model}"
+
+    def transcribe(self, audio_path: Path, language: str = "zh") -> dict[str, Any]:
+        if not self.base_url or not self.api_key:
+            raise ProviderError("兼容 OpenAI 的 ASR 需要配置 API 地址、API Key 和模型。")
+        url = self.base_url if self.base_url.endswith("/audio/transcriptions") else f"{self.base_url}/audio/transcriptions"
+        headers = {"Authorization": f"Bearer {self.api_key}"}
+        data = {
+            "model": self.model,
+            "response_format": "verbose_json",
+            "timestamp_granularities[]": "word",
+        }
+        if language and language != "auto":
+            data["language"] = language
+        with audio_path.open("rb") as audio_file:
+            response = requests.post(url, headers=headers, data=data, files={"file": (audio_path.name, audio_file)}, timeout=600)
+        response.raise_for_status()
+        payload = response.json()
+        segments = []
+        for segment in payload.get("segments", []):
+            words = segment.get("words") or []
+            segments.append({
+                "text": segment.get("text", ""),
+                "start": segment.get("start", 0),
+                "end": segment.get("end", 0),
+                "words": [
+                    {"text": word.get("word", word.get("text", "")), "start": word.get("start", 0), "end": word.get("end", 0), "confidence": word.get("confidence")}
+                    for word in words
+                ],
+            })
+        if not segments and payload.get("text"):
+            segments = [{"text": payload["text"], "start": 0, "end": payload.get("duration", 1), "words": []}]
+        return {"segments": segments, "provider": self.name}
+
+
+class TencentHyProvider:
+    """腾讯 TokenHub 混元 ASR。接口接收本地文件的 base64，返回分句时间戳。"""
+
+    name = "tencent-hy-asr"
+    default_url = "https://tokenhub.tencentmaas.com/v1/wand/asrproxy/sync_transcribe"
+
+    def __init__(self, api_url: str = "", api_key: str = "", model: str = "hy-asr-3.0-preview"):
+        self.api_url = api_url or self.default_url
+        self.api_key = api_key
+        self.model = model or "hy-asr-3.0-preview"
+
+    def transcribe(self, audio_path: Path, language: str = "zh") -> dict[str, Any]:
+        if not self.api_key:
+            raise ProviderError("腾讯混元 ASR 需要配置 TokenHub API Key。")
+        encoded = base64.b64encode(audio_path.read_bytes()).decode("ascii")
+        payload = {"model": self.model, "data": encoded, "source": language if language != "auto" else "zh", "voice_encode_format": audio_path.suffix.lstrip(".") or "mp3"}
+        response = requests.post(self.api_url, headers={"Authorization": f"Bearer {self.api_key}"}, json=payload, timeout=600)
+        if response.status_code >= 400:
+            raise ProviderError(self._error_message(response))
+        body = response.json()
+        if body.get("status") and body["status"] != "completed":
+            raise ProviderError(f"腾讯混元 ASR 未完成：{body.get('status')} {body.get('error', '')}")
+        output = body.get("output", body.get("Output", {}))
+        segments = []
+        for item in output.get("sentences", output.get("Sentence", [])):
+            segments.append({"text": item.get("text", item.get("Text", "")), "start_ms": item.get("begin_ms", item.get("Start", 0)), "end_ms": item.get("end_ms", item.get("End", 0)), "words": []})
+        if not segments and output.get("text"):
+            segments = [{"text": output["text"], "start_ms": 0, "end_ms": output.get("duration_ms", 1000), "words": []}]
+        return {"segments": segments, "provider": self.name, "warnings": ["腾讯混元同步接口当前按分句返回时间，字符时间由分句区间估算。"]}
+
+    @staticmethod
+    def _error_message(response: requests.Response) -> str:
+        """把 TokenHub 的错误响应转成可读中文，尤其是 402 后付费未开通的场景。"""
+        detail = ""
+        try:
+            body = response.json()
+            error = body.get("error", {})
+            detail = str(error.get("message_zh") or error.get("message") or body).strip()
+        except ValueError:
+            detail = response.text.strip()
+        if response.status_code == 402:
+            return f"腾讯混元 ASR 无可用额度或未开启后付费：{detail} 请到腾讯云 TokenHub 控制台「在线推理服务」开启后付费（https://console.cloud.tencent.com/tokenhub/inference）。"
+        if response.status_code in {401, 403}:
+            return f"腾讯混元 ASR 鉴权失败（HTTP {response.status_code}）：{detail} 请检查 TokenHub API Key 是否有效。"
+        return f"腾讯混元 ASR 请求失败（HTTP {response.status_code}）：{detail}"
+
+
+class VocalSeparator:
+    """可选 Demucs 人声分离。未安装 Demucs 时返回可解释错误。"""
+
+    def separate(self, audio_path: Path, output_dir: Path) -> Path:
+        output_dir.mkdir(parents=True, exist_ok=True)
+        command = [sys.executable, "-m", "demucs", "--two-stems=vocals", "-o", str(output_dir), str(audio_path)]
+        try:
+            completed = subprocess.run(command, capture_output=True, text=True, timeout=1800)
+        except FileNotFoundError as exc:
+            raise ProviderError("当前 Python 环境无法启动 Demucs。") from exc
+        if completed.returncode != 0:
+            detail = (completed.stderr or completed.stdout or "Demucs 执行失败").strip()[-1200:]
+            raise ProviderError(f"人声分离失败：{detail}")
+        candidates = list(output_dir.rglob("vocals.wav"))
+        if not candidates:
+            raise ProviderError("Demucs 已执行，但没有找到 vocals.wav。")
+        return candidates[0]
+
+
+class AIVerifier:
+    """让文本模型比较两次 ASR 候选，只修正文案，不改时间点。"""
+
+    def __init__(self, base_url: str, api_key: str, model: str):
+        self.base_url = base_url.rstrip("/")
+        self.api_key = api_key
+        self.model = model
+
+    def enabled(self) -> bool:
+        return bool(self.base_url and self.api_key and self.model)
+
+    def verify(self, primary: dict[str, Any], alternate: dict[str, Any] | None, language: str) -> dict[str, Any]:
+        if not self.enabled():
+            return primary
+        primary_text = [{"start": s.get("start", s.get("start_ms", 0)), "end": s.get("end", s.get("end_ms", 0)), "text": s.get("text", "")} for s in primary.get("segments", [])]
+        alternate_text = [{"start": s.get("start", s.get("start_ms", 0)), "end": s.get("end", s.get("end_ms", 0)), "text": s.get("text", "")} for s in (alternate or {}).get("segments", [])]
+        prompt = (
+            "你是歌词转写复核器。请比较两个 ASR 候选，修正明显的错别字、同音字和漏字。"
+            "不要凭空创作，不要合并或拆分时间段，不要修改 start/end。"
+            "必须只返回 JSON，格式为 {\"segments\":[{\"index\":0,\"text\":\"...\"}]}。"
+            f"语言是 {language}。候选 A：{json.dumps(primary_text, ensure_ascii=False)}。"
+            f"候选 B：{json.dumps(alternate_text, ensure_ascii=False)}。"
+        )
+        url = self.base_url if self.base_url.endswith("/chat/completions") else f"{self.base_url}/chat/completions"
+        try:
+            response = requests.post(
+                url,
+                headers={"Authorization": f"Bearer {self.api_key}", "Content-Type": "application/json"},
+                json={"model": self.model, "temperature": 0, "max_tokens": 2048, "messages": [{"role": "user", "content": prompt}]},
+                timeout=180,
+            )
+            response.raise_for_status()
+            message = response.json()["choices"][0].get("message", {})
+            content = message.get("content") or ""
+            if not content.strip():
+                content = message.get("reasoning_content") or ""
+        except requests.RequestException as exc:
+            raise ProviderError(f"AI 复核调用失败：{exc}") from exc
+        corrected = self._extract_json(content)
+        if corrected is None:
+            raise ProviderError("AI 复核没有返回可解析的 JSON，本次跳过文本纠错，时间轴仍可用。")
+        for item in corrected.get("segments", []):
+            index = int(item.get("index", -1))
+            if 0 <= index < len(primary.get("segments", [])) and item.get("text"):
+                primary["segments"][index]["text"] = str(item["text"])
+        primary.setdefault("warnings", []).append("AI 已比较主识别和人声分离识别结果，并修正文本候选。时间点沿用 ASR 结果。")
+        return primary
+
+    @staticmethod
+    def _extract_json(content: str) -> dict[str, Any] | None:
+        """从模型输出里稳健地取出 JSON 对象，兼容代码块围栏和前后多余文字。"""
+        text = content.strip()
+        text = text.removeprefix("```json").removeprefix("```").removesuffix("```").strip()
+        try:
+            return json.loads(text)
+        except (ValueError, TypeError):
+            pass
+        start = text.find("{")
+        end = text.rfind("}")
+        if start != -1 and end > start:
+            try:
+                return json.loads(text[start : end + 1])
+            except (ValueError, TypeError):
+                pass
+        return None
+
+
+class VolcengineAtaProvider:
+    """火山引擎 ATA 自动字幕打轴，要求同时提供原歌词。"""
+
+    name = "volcengine-ata"
+    submit_url = "https://openspeech.bytedance.com/api/v1/vc/ata/submit"
+    query_url = "https://openspeech.bytedance.com/api/v1/vc/ata/query"
+
+    def __init__(self, appid: str = "", authorization: str = "", resource_id: str = ""):
+        self.appid = appid or _env("VOLCENGINE_APPID")
+        self.authorization = authorization or _env("VOLCENGINE_AUTHORIZATION")
+        self.resource_id = resource_id or _env("VOLCENGINE_RESOURCE_ID")
+
+    def transcribe_and_align(self, audio_path: Path, lyrics: str, caption_type: str = "singing") -> dict[str, Any]:
+        appid = self.appid
+        if not appid:
+            raise ProviderError("火山引擎模式需要配置 VOLCENGINE_APPID。")
+        if not lyrics.strip():
+            raise ProviderError("火山引擎唱歌打轴必须提供歌词文本。")
+
+        params = {"appid": appid, "caption_type": caption_type}
+        # 使用 multipart 表单上传。让 requests 自动生成 boundary，避免覆盖 Content-Type。
+        headers: dict[str, str] = {}
+        authorization = self.authorization
+        resource_id = self.resource_id
+        if authorization:
+            headers["Authorization"] = authorization
+        if resource_id:
+            headers["Resource-Id"] = resource_id
+        with audio_path.open("rb") as audio_file:
+            response = requests.post(
+                f"{self.submit_url}?{urlencode(params)}",
+                headers=headers,
+                files={"data": (audio_path.name, audio_file, "application/octet-stream")},
+                data={"audio-text": lyrics},
+                timeout=120,
+            )
+        response.raise_for_status()
+        submitted = response.json()
+        if str(submitted.get("code")) != "0" or not submitted.get("id"):
+            raise ProviderError(f"火山引擎提交失败：{submitted.get('message', submitted)}")
+
+        query_params = {"appid": appid, "id": submitted["id"], "blocking": "1"}
+        query_headers = {key: value for key, value in headers.items() if key in {"Authorization", "Resource-Id"}}
+        result_response = requests.get(f"{self.query_url}?{urlencode(query_params)}", headers=query_headers, timeout=300)
+        result_response.raise_for_status()
+        result = result_response.json()
+        if str(result.get("code")) != "0":
+            raise ProviderError(f"火山引擎查询失败：{result.get('message', result)}")
+        utterances = []
+        for utterance in result.get("utterances", []):
+            words = []
+            for word in utterance.get("words", []):
+                words.append({
+                    "text": word.get("text", word.get("word", "")),
+                    "start_ms": word.get("start_time", word.get("startTime", 0)),
+                    "end_ms": word.get("end_time", word.get("endTime", 0)),
+                    "confidence": word.get("confidence"),
+                })
+            utterances.append({
+                "text": utterance.get("text", ""),
+                "start_ms": utterance.get("start_time", 0),
+                "end_ms": utterance.get("end_time", 0),
+                "words": words,
+            })
+        return {"segments": utterances, "provider": self.name}
+
+
+def _cuda_available() -> bool:
+    try:
+        import torch
+        return bool(torch.cuda.is_available())
+    except Exception:
+        return False
+
