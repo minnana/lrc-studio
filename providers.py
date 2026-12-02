@@ -272,33 +272,33 @@ class AIVerifier:
 
 
 class VolcengineAtaProvider:
-    """火山引擎 ATA 自动字幕打轴，要求同时提供原歌词。"""
+    """火山引擎 ATA 自动字幕打轴：按上传的歌词（audio_text）给音频配时间轴，不识别内容。"""
 
     name = "volcengine-ata"
     submit_url = "https://openspeech.bytedance.com/api/v1/vc/ata/submit"
     query_url = "https://openspeech.bytedance.com/api/v1/vc/ata/query"
 
-    def __init__(self, appid: str = "", authorization: str = "", resource_id: str = ""):
+    def __init__(self, appid: str = "", token: str = "", resource_id: str = ""):
         self.appid = appid or _env("VOLCENGINE_APPID")
-        self.authorization = authorization or _env("VOLCENGINE_AUTHORIZATION")
+        self.token = token or _env("VOLCENGINE_TOKEN") or _env("VOLCENGINE_AUTHORIZATION")
         self.resource_id = resource_id or _env("VOLCENGINE_RESOURCE_ID")
 
     def transcribe_and_align(self, audio_path: Path, lyrics: str, caption_type: str = "singing") -> dict[str, Any]:
-        appid = self.appid
-        if not appid:
-            raise ProviderError("火山引擎模式需要配置 VOLCENGINE_APPID。")
+        if not self.appid:
+            raise ProviderError("火山引擎打轴需要配置 AppID。")
+        if not self.token:
+            raise ProviderError("火山引擎打轴需要配置 Access Token。")
         if not lyrics.strip():
             raise ProviderError("火山引擎唱歌打轴必须提供歌词文本。")
 
-        params = {"appid": appid, "caption_type": caption_type}
-        # 使用 multipart 表单上传。让 requests 自动生成 boundary，避免覆盖 Content-Type。
-        headers: dict[str, str] = {}
-        authorization = self.authorization
-        resource_id = self.resource_id
-        if authorization:
-            headers["Authorization"] = authorization
-        if resource_id:
-            headers["Resource-Id"] = resource_id
+        # 鉴权格式：Authorization: Bearer; {token}（注意分号）
+        headers = {"Authorization": f"Bearer; {self.token}"}
+        params = {
+            "appid": self.appid,
+            "caption_type": caption_type,
+            "cluster": "ata_cluster",
+            "caption_category": "2",
+        }
         with audio_path.open("rb") as audio_file:
             response = requests.post(
                 f"{self.submit_url}?{urlencode(params)}",
@@ -312,9 +312,8 @@ class VolcengineAtaProvider:
         if str(submitted.get("code")) != "0" or not submitted.get("id"):
             raise ProviderError(f"火山引擎提交失败：{submitted.get('message', submitted)}")
 
-        query_params = {"appid": appid, "id": submitted["id"], "blocking": "1"}
-        query_headers = {key: value for key, value in headers.items() if key in {"Authorization", "Resource-Id"}}
-        result_response = requests.get(f"{self.query_url}?{urlencode(query_params)}", headers=query_headers, timeout=300)
+        query_params = {"appid": self.appid, "id": submitted["id"], "blocking": "1"}
+        result_response = requests.get(f"{self.query_url}?{urlencode(query_params)}", headers=headers, timeout=300)
         result_response.raise_for_status()
         result = result_response.json()
         if str(result.get("code")) != "0":
