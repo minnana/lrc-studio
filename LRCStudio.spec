@@ -23,7 +23,17 @@ a = Analysis(
     hiddenimports=hiddenimports,
     hookspath=[],
     runtime_hooks=[],
-    excludes=["pytest", "tkinter.test"],
+    excludes=[
+        "pytest",
+        "tkinter.test",
+        # 人声分离/本地模型的重量级依赖（通过 subprocess 调用，无需打进 exe）
+        "torch", "torchvision", "torchaudio", "torchgen",
+        "demucs", "dora_search", "librosa", "soundfile", "numba", "llvmlite",
+        "numpy", "scipy", "sympy", "mpmath", "networkx",
+        "julius", "lameenc", "einops",
+        "huggingface_hub", "transformers", "tokenizers", "safetensors",
+        "faster_whisper", "ctranslate2", "onnxruntime", "av",
+    ],
     noarchive=False,
 )
 
