@@ -2,7 +2,10 @@
 # LRC Studio 打包配置：python -m PyInstaller LRCStudio.spec
 # 产出单文件 exe（无控制台窗口），双击即启动服务并打开浏览器。
 
-datas = [("static", "static")]
+from PyInstaller.utils.hooks import collect_data_files
+
+# 收集 faster-whisper 的数据文件（VAD 模型 silero_vad_v6.onnx 等）
+datas = [("static", "static")] + collect_data_files("faster_whisper")
 binaries = []
 
 hiddenimports = [
