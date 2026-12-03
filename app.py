@@ -12,7 +12,7 @@ from fastapi import FastAPI, File, Form, HTTPException, UploadFile
 from fastapi.responses import HTMLResponse, JSONResponse
 
 from lrc_engine import export_enhanced_lrc, export_json, export_standard_lrc, segments_to_lines
-from providers import ProviderError, QwenForcedAlignerProvider
+from providers import ProviderError, QwenForcedAlignerProvider, VocalSeparator
 
 try:
     from dotenv import load_dotenv
@@ -126,11 +126,20 @@ async def generate(
         with audio_path.open("wb") as output:
             shutil.copyfileobj(audio.file, output)
 
+        warnings: list[str] = []
+        # 先做人声分离（去掉伴奏，Qwen 对齐更准确）；分离失败则直接对齐原音频
+        align_audio = audio_path
+        try:
+            align_audio = VocalSeparator().separate(audio_path, job_dir / "vocals.wav")
+            warnings.append("已先做人声分离，再对纯人声对齐（去掉伴奏干扰，更准确）。")
+        except ProviderError as exc:
+            warnings.append(f"人声分离未执行，直接对齐原音频：{exc}")
+
         aligner = QwenForcedAlignerProvider()
         # Qwen3-ForcedAligner 按已知歌词做强制对齐，逐字定位时间，不识别内容
-        raw = aligner.align(audio_path, lyrics)
+        raw = aligner.align(align_audio, lyrics)
         lines = segments_to_lines(raw["segments"])
-        warnings = ["已用 Qwen3-ForcedAligner 按上传歌词逐字对齐时间，未识别歌词内容。"]
+        warnings.append("已用 Qwen3-ForcedAligner 按上传歌词逐字对齐时间，未识别歌词内容。")
         if not lines:
             raise ProviderError("没有得到可导出的时间轴，请检查音频和歌词是否匹配。")
         standard = export_standard_lrc(lines)

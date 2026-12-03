@@ -21,8 +21,8 @@ hiddenimports = [
 ]
 
 # qwen_asr 是较新的库，PyInstaller 没有自动 hook，需强制收集其子模块、数据文件与依赖
-# transformers 的 AutoProcessor/AutoConfig/AutoModel 是懒加载，也需强制收集
-for _pkg in ("qwen_asr", "qwen_omni_utils", "nagisa", "transformers"):
+# transformers 的 AutoProcessor/AutoConfig/AutoModel 是懒加载，demucs 是延迟导入，也需强制收集
+for _pkg in ("qwen_asr", "qwen_omni_utils", "nagisa", "transformers", "demucs"):
     _d, _b, _h = collect_all(_pkg)
     datas += _d
     binaries += _b

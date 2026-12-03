@@ -226,22 +226,45 @@ class TencentHyProvider:
 
 
 class VocalSeparator:
-    """可选 Demucs 人声分离。未安装 Demucs 时返回可解释错误。"""
+    """Demucs 人声分离（Python API，绕过 ffmpeg）。去掉伴奏后 Qwen 对齐更准确。"""
 
-    def separate(self, audio_path: Path, output_dir: Path) -> Path:
-        output_dir.mkdir(parents=True, exist_ok=True)
-        command = [sys.executable, "-m", "demucs", "--two-stems=vocals", "-o", str(output_dir), str(audio_path)]
+    _model = None
+
+    def separate(self, audio_path: Path, output_path: Path) -> Path:
         try:
-            completed = subprocess.run(command, capture_output=True, text=True, timeout=1800)
-        except FileNotFoundError as exc:
-            raise ProviderError("当前 Python 环境无法启动 Demucs。") from exc
-        if completed.returncode != 0:
-            detail = (completed.stderr or completed.stdout or "Demucs 执行失败").strip()[-1200:]
-            raise ProviderError(f"人声分离失败：{detail}")
-        candidates = list(output_dir.rglob("vocals.wav"))
-        if not candidates:
-            raise ProviderError("Demucs 已执行，但没有找到 vocals.wav。")
-        return candidates[0]
+            import numpy as np
+            import soundfile as sf
+            import torch
+            from scipy.signal import resample_poly
+            from demucs.pretrained import get_model
+            from demucs.apply import apply_model
+        except ImportError as exc:
+            raise ProviderError(f"人声分离需要 demucs/scipy/soundfile（{exc}）。") from exc
+
+        if VocalSeparator._model is None:
+            VocalSeparator._model = get_model("htdemucs")
+            VocalSeparator._model.cpu()
+            VocalSeparator._model.eval()
+        model = VocalSeparator._model
+
+        wav, sr = sf.read(str(audio_path), dtype="float32", always_2d=True)
+        wav = torch.from_numpy(wav.T).float()
+        if sr != model.samplerate:
+            wav = torch.from_numpy(resample_poly(wav.numpy(), model.samplerate, sr, axis=1).astype(np.float32))
+        if wav.shape[0] == 1:
+            wav = wav.repeat(model.audio_channels, 1)
+        elif wav.shape[0] > model.audio_channels:
+            wav = wav[: model.audio_channels]
+
+        ref = wav.mean(0)
+        wav = (wav - ref.mean()) / ref.std()
+        sources = apply_model(model, wav[None], device="cpu", progress=False)[0]
+        sources = sources * ref.std() + ref.mean()
+        vocals = sources[model.sources.index("vocals")]
+
+        output_path.parent.mkdir(parents=True, exist_ok=True)
+        sf.write(str(output_path), vocals.cpu().numpy().T, model.samplerate)
+        return output_path
 
 
 class AIVerifier:
