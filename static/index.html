@@ -30,7 +30,7 @@
       <textarea id="lyrics" placeholder="把歌词粘贴到这里，一行一句。例如：&#10;想用一杯Latte把你灌醉&#10;好让你能多爱我一点&#10;……"></textarea>
       <button id="generate">开始生成</button>
       <div id="status" class="status"></div>
-      <p class="hint">用 Qwen3-ForcedAligner 强制对齐：按你的歌词逐字定位时间，不识别内容、零遗漏。首次使用会自动下载模型（约 1-2GB）。</p>
+      <p class="hint">先做人声分离去掉伴奏，再用 Qwen3-ForcedAligner 逐字对齐时间，不识别内容、零遗漏。首次使用会自动下载模型（约 1-2GB + 人声分离模型 80MB），歌曲越长处理越慢。</p>
     </section>
     <section class="card">
       <div class="stats" id="stats">等待处理</div>
