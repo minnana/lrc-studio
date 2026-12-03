@@ -91,7 +91,7 @@ class QwenForcedAlignerProvider:
             import torch
             from qwen_asr import Qwen3ForcedAligner
         except ImportError as exc:
-            raise ProviderError("强制对齐需要 qwen-asr。请先执行 pip install qwen-asr。") from exc
+            raise ProviderError(f"强制对齐需要 qwen-asr（导入失败：{exc}）。请先执行 pip install qwen-asr。") from exc
 
         # Qwen3-ForcedAligner 是较新模型，国内镜像可能未同步，显式用官方 HuggingFace
         os.environ["HF_ENDPOINT"] = os.environ.get("HF_ENDPOINT_OVERRIDE") or "https://huggingface.co"
