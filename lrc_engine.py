@@ -3,9 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import asdict, dataclass, field
-from difflib import SequenceMatcher
 import json
-import re
 import unicodedata
 from typing import Any, Iterable
 
@@ -33,10 +31,6 @@ def _is_content_char(char: str) -> bool:
         return False
     category = unicodedata.category(char)
     return category[0] in {"L", "N"} or "\u3400" <= char <= "\u9fff"
-
-
-def _clean_for_matching(text: str) -> str:
-    return "".join(char.casefold() for char in text if _is_content_char(char))
 
 
 def split_token(token: Token, character_level: bool = True) -> list[Token]:
@@ -83,77 +77,6 @@ def _interpolate_token(index: int, total: int, start_ms: int, end_ms: int, text:
     start = start_ms + round(duration * index / max(1, total))
     end = start_ms + round(duration * (index + 1) / max(1, total))
     return Token(text, start, max(start + 1, end), estimated=True)
-
-
-def align_lyrics_to_tokens(lyrics: str, observed_tokens: list[Token]) -> list[Line]:
-    """把用户确认的歌词映射到 ASR 字符时间轴。
-
-    SequenceMatcher 允许少量漏字、错字和重复段落。未匹配字符会在相邻已匹配时间
-    之间插值，并在 JSON 中标记 estimated，方便后续人工复核。
-    """
-    lines_text = [line.strip() for line in lyrics.splitlines() if line.strip()]
-    observed_text = "".join(_clean_for_matching(token.text) for token in observed_tokens)
-    lyric_text = "".join(_clean_for_matching(line) for line in lines_text)
-    observed_chars = list(observed_text)
-    lyric_chars = list(lyric_text)
-    mapping: dict[int, int] = {}
-    matcher = SequenceMatcher(None, observed_chars, lyric_chars, autojunk=False)
-    for block in matcher.get_matching_blocks():
-        for offset in range(block.size):
-            mapping[block.b + offset] = block.a + offset
-
-    timed_lyric_chars: list[Token] = []
-    token_index = 0
-    for lyric_index, char in enumerate(lyric_chars):
-        if lyric_index in mapping:
-            observed_index = mapping[lyric_index]
-            source = observed_tokens[observed_index]
-            timed_lyric_chars.append(Token(char, source.start_ms, source.end_ms, source.confidence))
-        else:
-            before = timed_lyric_chars[-1].end_ms if timed_lyric_chars else (observed_tokens[0].start_ms if observed_tokens else 0)
-            after = next((observed_tokens[mapping[j]].start_ms for j in range(lyric_index + 1, len(lyric_chars)) if j in mapping), None)
-            after = after if after is not None else (observed_tokens[-1].end_ms if observed_tokens else before + 100)
-            timed_lyric_chars.append(Token(char, before, max(before + 1, after), estimated=True))
-        token_index += 1
-
-    lines: list[Line] = []
-    cursor = 0
-    for text in lines_text:
-        content = [char for char in text if _is_content_char(char)]
-        if not content:
-            continue
-        line_tokens = timed_lyric_chars[cursor : cursor + len(content)]
-        cursor += len(content)
-        if not line_tokens:
-            continue
-        lines.append(Line(text=text, start_ms=line_tokens[0].start_ms, end_ms=line_tokens[-1].end_ms, tokens=line_tokens))
-    return lines
-
-
-def segments_to_tokens(segments: Iterable[dict[str, Any]]) -> list[Token]:
-    """把 ASR 分段展开成字符级 token 序列，供歌词对齐使用。
-
-    有字/词级时间戳时直接拆分；没有时（如混元按分句返回）按分句时间区间对字符做等分插值。
-    """
-    tokens: list[Token] = []
-    for segment in segments:
-        words = segment.get("words") or segment.get("tokens") or []
-        word_tokens = provider_words_to_tokens(words, character_level=True)
-        if word_tokens:
-            tokens.extend(word_tokens)
-            continue
-        text = str(segment.get("text", "")).strip()
-        if not text:
-            continue
-        start_field = "start_ms" if "start_ms" in segment else "start"
-        end_field = "end_ms" if "end_ms" in segment else "end"
-        start_value = segment.get(start_field, 0)
-        end_value = segment.get(end_field, start_value + (1000 if end_field.endswith("_ms") else 1))
-        start = _time_to_ms(start_value, start_field)
-        end = _time_to_ms(end_value, end_field)
-        content = [char for char in text if _is_content_char(char)]
-        tokens.extend(_interpolate_token(i, len(content), start, end, char) for i, char in enumerate(content))
-    return tokens
 
 
 def segments_to_lines(segments: Iterable[dict[str, Any]], character_level: bool = True) -> list[Line]:
@@ -205,21 +128,3 @@ def export_json(lines: Iterable[Line], provider: str, warnings: list[str] | None
         "lines": [asdict(line) for line in lines],
     }
     return json.dumps(payload, ensure_ascii=False, indent=2)
-
-
-def normalize_provider_result(result: dict[str, Any], lyrics: str = "", provider: str = "local") -> tuple[list[Line], list[str]]:
-    warnings: list[str] = list(result.get("warnings", []))
-    segments = result.get("segments", [])
-    if lyrics.strip():
-        observed = segments_to_tokens(segments)
-        if observed:
-            lines = align_lyrics_to_tokens(lyrics, observed)
-            warnings.append("歌词已通过序列匹配映射到识别时间轴，未匹配字符会插值并标记 estimated。")
-        else:
-            lines = []
-            warnings.append("识别结果没有可用时间戳，无法进行对齐。")
-    else:
-        lines = segments_to_lines(segments, character_level=True)
-        warnings.append("未提供歌词，字符时间由分句/词级区间拆分得到，建议试听复核。")
-    return lines, warnings
-

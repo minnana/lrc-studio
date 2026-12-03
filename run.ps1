@@ -1,7 +1,3 @@
-param(
-    [switch]$InstallExtras
-)
-
 $ErrorActionPreference = "Stop"
 Set-Location $PSScriptRoot
 
@@ -74,13 +70,6 @@ Write-Host "使用 Python: $pythonExe"
 $portOwner = Get-NetTCPConnection -LocalPort 8765 -State Listen -ErrorAction SilentlyContinue
 if ($portOwner) {
     throw "端口 8765 已被占用。请先关闭已有 LRC Studio/Uvicorn 进程，或修改 run.ps1 中的端口。"
-}
-if ($InstallExtras) {
-    & $pythonExe -m pip install -r requirements-local.txt
-    & $pythonExe -m pip install -r requirements-separation.txt
-    if ($LASTEXITCODE -ne 0) { Write-Warning "本地 ASR 或 Demucs 安装失败，网页仍会启动。" }
-} else {
-    Write-Host "未安装本地 ASR 和 Demucs。需要时运行 .\run.ps1 -InstallExtras"
 }
 
 & $pythonExe -m uvicorn app:app --host 127.0.0.1 --port 8765

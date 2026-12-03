@@ -1,5 +1,0 @@
-# 本地歌词打轴：Qwen3-ForcedAligner 强制对齐（核心）。首次运行会下载模型。
-qwen-asr>=0.0.6
-
-# 备选：本地 Whisper 转写（可选，可留作兜底）
-faster-whisper>=1.1,<2

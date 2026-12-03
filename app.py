@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import json
 import os
 from pathlib import Path
 import shutil
@@ -33,7 +32,7 @@ def _is_frozen() -> bool:
 
 # 只读资源目录（static 等，打包后位于 PyInstaller 解压目录 _MEIPASS）
 ROOT = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parent))
-# 用户数据目录（settings.json、runtime，打包后为 exe 同目录，开发时为项目目录）
+# 用户数据目录（runtime，打包后为 exe 同目录，开发时为项目目录）
 if _is_frozen():
     DATA_DIR = Path(sys.executable).resolve().parent
     try:
@@ -52,38 +51,6 @@ RUNTIME.mkdir(exist_ok=True)
 load_dotenv(DATA_DIR / ".env")
 
 app = FastAPI(title="LRC Studio", version="0.3.0")
-SETTINGS_FILE = DATA_DIR / "settings.json"
-DEFAULT_SETTINGS = {
-    "volcengine_appid": "",
-    "volcengine_authorization": "",
-    "volcengine_resource_id": "",
-}
-
-
-def load_settings() -> dict:
-    settings = dict(DEFAULT_SETTINGS)
-    if SETTINGS_FILE.exists():
-        try:
-            settings.update(json.loads(SETTINGS_FILE.read_text(encoding="utf-8")))
-        except (OSError, ValueError):
-            pass
-    for key, env_name in (("volcengine_appid", "VOLCENGINE_APPID"), ("volcengine_authorization", "VOLCENGINE_AUTHORIZATION"), ("volcengine_resource_id", "VOLCENGINE_RESOURCE_ID")):
-        settings[key] = settings.get(key) or os.getenv(env_name, "")
-    return settings
-
-
-def save_settings(values: dict) -> dict:
-    settings = dict(DEFAULT_SETTINGS)
-    settings.update({key: values[key] for key in DEFAULT_SETTINGS if key in values})
-    SETTINGS_FILE.write_text(json.dumps(settings, ensure_ascii=False, indent=2), encoding="utf-8")
-    return settings
-
-
-def public_settings(settings: dict) -> dict:
-    result = dict(settings)
-    if result.get("volcengine_authorization"):
-        result["volcengine_authorization"] = "******"
-    return result
 
 
 @app.get("/", response_class=HTMLResponse)
@@ -94,19 +61,6 @@ def index() -> str:
 @app.get("/health")
 def health() -> dict[str, str]:
     return {"status": "ok", "version": app.version}
-
-
-@app.get("/api/settings")
-def get_settings() -> dict:
-    return public_settings(load_settings())
-
-
-@app.post("/api/settings")
-async def update_settings(payload: dict) -> dict:
-    current = load_settings()
-    if payload.get("volcengine_authorization") == "******":
-        payload["volcengine_authorization"] = current.get("volcengine_authorization", "")
-    return public_settings(save_settings(payload))
 
 
 @app.post("/api/generate")
