@@ -10,8 +10,8 @@ import uuid
 from fastapi import FastAPI, File, Form, HTTPException, UploadFile
 from fastapi.responses import HTMLResponse, JSONResponse
 
-from lrc_engine import export_enhanced_lrc, export_json, export_standard_lrc, segments_to_lines
-from providers import ProviderError, QwenForcedAlignerProvider, VocalSeparator
+from lrc_engine import align_lyrics_to_tokens, export_enhanced_lrc, export_json, export_standard_lrc, segments_to_tokens
+from providers import FasterWhisperProvider, ProviderError, VocalSeparator
 
 try:
     from dotenv import load_dotenv
@@ -50,6 +50,21 @@ RUNTIME = DATA_DIR / "runtime"
 RUNTIME.mkdir(exist_ok=True)
 load_dotenv(DATA_DIR / ".env")
 
+# 前端语言选项 -> Whisper 语言代码（Whisper 无独立粤语代码，粤语/普通话都归 zh）
+WHISPER_LANG = {
+    "Chinese": "zh",
+    "Cantonese": "zh",
+    "English": "en",
+    "Japanese": "ja",
+    "Korean": "ko",
+    "French": "fr",
+    "German": "de",
+    "Spanish": "es",
+    "Italian": "it",
+    "Portuguese": "pt",
+    "Russian": "ru",
+}
+
 app = FastAPI(title="LRC Studio", version="0.3.0")
 
 
@@ -67,6 +82,7 @@ def health() -> dict[str, str]:
 async def generate(
     audio: UploadFile = File(...),
     lyrics: str = Form(""),
+    language: str = Form("Chinese"),
 ) -> JSONResponse:
     extension = Path(audio.filename or "audio.bin").suffix.lower() or ".bin"
     if extension not in {".mp3", ".wav", ".flac", ".m4a", ".ogg", ".aac", ".mp4", ".mov"}:
@@ -81,19 +97,23 @@ async def generate(
             shutil.copyfileobj(audio.file, output)
 
         warnings: list[str] = []
-        # 先做人声分离（去掉伴奏，Qwen 对齐更准确）；分离失败则直接对齐原音频
+        # 先做人声分离（去掉伴奏，Whisper 识别时间轴更准确）；分离失败则直接用原音频
         align_audio = audio_path
         try:
             align_audio = VocalSeparator().separate(audio_path, job_dir / "vocals.wav")
-            warnings.append("已先做人声分离，再对纯人声对齐（去掉伴奏干扰，更准确）。")
+            warnings.append("已先做人声分离，再识别人声时间轴（去掉伴奏干扰，更准确）。")
         except ProviderError as exc:
-            warnings.append(f"人声分离未执行，直接对齐原音频：{exc}")
+            warnings.append(f"人声分离未执行，直接识别原音频：{exc}")
 
-        aligner = QwenForcedAlignerProvider()
-        # Qwen3-ForcedAligner 按已知歌词做强制对齐，逐字定位时间，不识别内容
-        raw = aligner.align(align_audio, lyrics)
-        lines = segments_to_lines(raw["segments"])
-        warnings.append("已用 Qwen3-ForcedAligner 按上传歌词逐字对齐时间，未识别歌词内容。")
+        # Whisper 识别人声，拿句级/词级时间戳（文本以用户歌词为准，不直接用识别文本）
+        whisper = FasterWhisperProvider()
+        whisper_lang = WHISPER_LANG.get(language, "zh")
+        raw = whisper.transcribe(align_audio, language=whisper_lang)
+
+        # 把识别结果的句级时间区间展开成字符级 token，再按 SequenceMatcher 把用户歌词对齐上去
+        tokens = segments_to_tokens(raw["segments"])
+        lines = align_lyrics_to_tokens(lyrics, tokens)
+        warnings.append(f"已用 Whisper 识别人声时间轴，并把歌词对齐上去（语言：{language}）。")
         if not lines:
             raise ProviderError("没有得到可导出的时间轴，请检查音频和歌词是否匹配。")
         standard = export_standard_lrc(lines)

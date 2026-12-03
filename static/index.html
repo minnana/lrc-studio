@@ -21,16 +21,30 @@
 </head>
 <body>
   <h1>LRC Studio</h1>
-  <p>上传音频 + 歌词，本地 Whisper 按歌词精确配时间，生成标准 LRC。不依赖云端、零遗漏、零臆造。</p>
+  <p>上传音频 + 歌词，本地 Whisper 识别人声时间轴并把歌词对齐上去，生成标准 LRC。不依赖云端、歌词零遗漏。</p>
   <div class="grid">
     <section class="card">
       <label>音频文件</label>
       <input id="audio" type="file" accept="audio/*,video/mp4,video/quicktime">
       <label>歌词（必填，一行一句，重复段落照抄）</label>
       <textarea id="lyrics" placeholder="把歌词粘贴到这里，一行一句。例如：&#10;想用一杯Latte把你灌醉&#10;好让你能多爱我一点&#10;……"></textarea>
+      <label>歌曲语言</label>
+      <select id="language">
+        <option value="Chinese" selected>普通话（国语）</option>
+        <option value="Cantonese">粤语</option>
+        <option value="English">英语</option>
+        <option value="Japanese">日语</option>
+        <option value="Korean">韩语</option>
+        <option value="French">法语</option>
+        <option value="German">德语</option>
+        <option value="Spanish">西班牙语</option>
+        <option value="Italian">意大利语</option>
+        <option value="Portuguese">葡萄牙语</option>
+        <option value="Russian">俄语</option>
+      </select>
       <button id="generate">开始生成</button>
       <div id="status" class="status"></div>
-      <p class="hint">先做人声分离去掉伴奏，再用 Qwen3-ForcedAligner 逐字对齐时间，不识别内容、零遗漏。首次使用会自动下载模型（约 1-2GB + 人声分离模型 80MB），歌曲越长处理越慢。</p>
+      <p class="hint">先做人声分离去掉伴奏，再用本地 Whisper 识别人声时间轴、把歌词对齐上去。歌词内容以你粘贴的为准、不会漏字。首次使用会自动下载模型（Whisper small 约 460MB + 人声分离模型 80MB），歌曲越长处理越慢。</p>
     </section>
     <section class="card">
       <div class="stats" id="stats">等待处理</div>
@@ -53,7 +67,7 @@
     const file = $('audio').files[0];
     if (!file) { $('status').textContent = '请先选择音频文件。'; return; }
     if (!$('lyrics').value.trim()) { $('status').textContent = '请先粘贴歌词。'; return; }
-    const form = new FormData(); form.append('audio', file); form.append('lyrics', $('lyrics').value);
+    const form = new FormData(); form.append('audio', file); form.append('lyrics', $('lyrics').value); form.append('language', $('language').value);
     $('generate').disabled = true; $('status').textContent = '正在本地转写并对齐歌词，首次要下载模型，歌曲越长越慢……';
     try { const response = await fetch('/api/generate', { method: 'POST', body: form }); const data = await response.json(); if (!response.ok) throw new Error(data.detail || '处理失败'); latest = data; $('result').textContent = latest[currentTab]; $('stats').textContent = `${data.provider} · ${data.line_count} 行 · ${data.token_count} 个字符时间点`; $('status').textContent = (data.warnings || []).join('\n'); }
     catch (error) { $('status').textContent = error.message; } finally { $('generate').disabled = false; }

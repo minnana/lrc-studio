@@ -128,3 +128,111 @@ def export_json(lines: Iterable[Line], provider: str, warnings: list[str] | None
         "lines": [asdict(line) for line in lines],
     }
     return json.dumps(payload, ensure_ascii=False, indent=2)
+
+
+def _content_chars(text: str) -> list[str]:
+    """提取文本中的内容字符（字母、数字、汉字），去掉标点和空白。"""
+    return [char for char in text if _is_content_char(char)]
+
+
+def align_lyrics_to_tokens(lyrics: str, tokens: list[Token]) -> list[Line]:
+    """把用户提供的正确歌词，用 SequenceMatcher 对齐到识别 token 的时间轴。
+
+    tokens 是识别结果展开后的字符级 token（带 start_ms/end_ms）。
+    歌词里 ASR 没识别出的字符（错字/漏字），用相邻匹配块线性插值时间并标记 estimated。
+    返回：每行歌词一个 Line，文本用用户歌词、时间用识别时间轴。
+    """
+    from difflib import SequenceMatcher
+
+    lyric_lines = [line.strip() for line in lyrics.splitlines() if line.strip()]
+    lyric_chars = [char for line in lyric_lines for char in _content_chars(line)]
+    token_texts = [token.text for token in tokens]
+    if not lyric_chars or not tokens:
+        return []
+
+    matcher = SequenceMatcher(None, lyric_chars, token_texts, autojunk=False)
+
+    total = len(lyric_chars)
+    times: list[tuple[int, int] | None] = [None] * total
+    for a, b, size in matcher.get_matching_blocks():
+        if size == 0:
+            continue
+        for offset in range(size):
+            token = tokens[b + offset]
+            times[a + offset] = (token.start_ms, token.end_ms)
+
+    estimated = [value is None for value in times]
+
+    # 对未匹配（None）的歌词字符插值时间
+    i = 0
+    while i < total:
+        if times[i] is not None:
+            i += 1
+            continue
+        j = i
+        while j < total and times[j] is None:
+            j += 1
+        left = times[i - 1] if i > 0 else None
+        right = times[j] if j < total else None
+        count = j - i
+        if left is not None and right is not None:
+            for k in range(count):
+                frac = (k + 1) / (count + 1)
+                start = int(left[0] + (right[0] - left[0]) * frac)
+                end = int(left[1] + (right[1] - left[1]) * frac)
+                times[i + k] = (start, end)
+        elif left is not None:
+            base = left[1]
+            for k in range(count):
+                times[i + k] = (base + k, base + k + 1)
+        elif right is not None:
+            base = right[0]
+            for k in range(count):
+                times[i + k] = (base - (count - k), base - (count - k - 1))
+        else:
+            for k in range(count):
+                times[i + k] = (0, 1)
+        i = j
+
+    lines: list[Line] = []
+    idx = 0
+    for line in lyric_lines:
+        content = _content_chars(line)
+        if not content:
+            continue
+        seg_times = times[idx : idx + len(content)]
+        seg_estimated = estimated[idx : idx + len(content)]
+        idx += len(content)
+        start_ms = min(value[0] for value in seg_times)
+        end_ms = max(value[1] for value in seg_times)
+        line_tokens = [
+            Token(char, value[0], value[1], estimated=flag)
+            for char, value, flag in zip(content, seg_times, seg_estimated)
+        ]
+        lines.append(Line(text=line, start_ms=start_ms, end_ms=end_ms, tokens=line_tokens))
+    return lines
+
+
+def segments_to_tokens(segments: Iterable[dict[str, Any]]) -> list[Token]:
+    """把识别 segment（text + start/end 秒）展开成字符级 token，段内均匀分配时间。
+
+    Whisper 对歌唱/粤语的词级时间戳不可靠，但句级（segment）时间戳可靠，
+    因此用句级时间区间对段内字符做均匀插值，再交给歌词对齐。
+    """
+    tokens: list[Token] = []
+    for segment in segments:
+        text = str(segment.get("text", ""))
+        content = _content_chars(text)
+        if not content:
+            continue
+        start_ms = _time_to_ms(segment.get("start", 0), "start")
+        end_ms = _time_to_ms(segment.get("end", segment.get("start", 0)), "end")
+        if end_ms <= start_ms:
+            end_ms = start_ms + 1
+        duration = max(1, end_ms - start_ms)
+        count = len(content)
+        for index, char in enumerate(content):
+            start = start_ms + round(duration * index / count)
+            end = start_ms + round(duration * (index + 1) / count)
+            tokens.append(Token(char, start, max(start + 1, end)))
+    return tokens
