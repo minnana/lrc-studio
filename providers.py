@@ -74,10 +74,13 @@ class FasterWhisperProvider:
         return {"segments": output, "provider": self.name}
 
 
-def _content_chars(text: str) -> list[str]:
-    """返回文本中属于「字/词」的字符（字母、数字、汉字），去掉标点和空白。"""
-    import unicodedata
-    return [char for char in text if unicodedata.category(char)[0] in {"L", "N"}]
+def _content_tokens(text: str) -> list[str]:
+    """按 Qwen 强制对齐的粒度切分文本：连续英文/数字算一个 token，汉字逐字，跳过标点和空白。
+
+    Qwen 对齐结果里英文词（如 Latte）是一个整体 token，若按单字符切分会错位。
+    """
+    import re
+    return re.findall(r"[A-Za-z0-9]+|[\u4e00-\u9fff]", text)
 
 
 class QwenForcedAlignerProvider:
@@ -118,7 +121,7 @@ class QwenForcedAlignerProvider:
             stripped = line.strip()
             if not stripped:
                 continue
-            content = _content_chars(stripped)
+            content = _content_tokens(stripped)
             if not content:
                 continue
             line_chars = chars[cursor : cursor + len(content)]
