@@ -3,6 +3,7 @@ uvicorn[standard]>=0.30,<1
 python-multipart>=0.0.9,<1
 requests>=2.32,<3
 
-# 本地歌词打轴：Qwen3-ForcedAligner 强制对齐 + Demucs 人声分离
-qwen-asr>=0.0.6
+# 本地歌词打轴：faster-whisper 识别人声时间轴 + Demucs 人声分离
+faster-whisper>=1.0,<2
+av<14
 demucs>=4.0,<5

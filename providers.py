@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import threading
 from pathlib import Path
 from typing import Any
 
@@ -15,6 +16,7 @@ class FasterWhisperProvider:
 
     name = "local-faster-whisper"
     _model = None
+    _lock = threading.Lock()
 
     def transcribe(self, audio_path: Path, language: str = "zh", vad_filter: bool = True) -> dict[str, Any]:
         try:
@@ -22,8 +24,9 @@ class FasterWhisperProvider:
         except ImportError as exc:
             raise ProviderError(f"本地识别需要 faster-whisper（{exc}）。") from exc
 
-        if FasterWhisperProvider._model is None:
-            FasterWhisperProvider._model = WhisperModel("small", device="cpu", compute_type="int8")
+        with FasterWhisperProvider._lock:
+            if FasterWhisperProvider._model is None:
+                FasterWhisperProvider._model = WhisperModel("small", device="cpu", compute_type="int8")
         model = FasterWhisperProvider._model
 
         # vad_filter 由调用方决定：
@@ -46,6 +49,7 @@ class VocalSeparator:
     """Demucs 人声分离（Python API，绕过 ffmpeg）。去掉伴奏后 Whisper 识别人声时间轴更准确。"""
 
     _model = None
+    _lock = threading.Lock()
 
     def separate(self, audio_path: Path, output_path: Path) -> Path:
         try:
@@ -58,10 +62,11 @@ class VocalSeparator:
         except ImportError as exc:
             raise ProviderError(f"人声分离需要 demucs/scipy/soundfile（{exc}）。") from exc
 
-        if VocalSeparator._model is None:
-            VocalSeparator._model = get_model("htdemucs")
-            VocalSeparator._model.cpu()
-            VocalSeparator._model.eval()
+        with VocalSeparator._lock:
+            if VocalSeparator._model is None:
+                VocalSeparator._model = get_model("htdemucs")
+                VocalSeparator._model.cpu()
+                VocalSeparator._model.eval()
         model = VocalSeparator._model
 
         wav, sr = sf.read(str(audio_path), dtype="float32", always_2d=True)
