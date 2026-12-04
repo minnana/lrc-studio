@@ -99,16 +99,19 @@ async def generate(
         warnings: list[str] = []
         # 先做人声分离（去掉伴奏，Whisper 识别时间轴更准确）；分离失败则直接用原音频
         align_audio = audio_path
+        vocal_separated = False
         try:
             align_audio = VocalSeparator().separate(audio_path, job_dir / "vocals.wav")
+            vocal_separated = True
             warnings.append("已先做人声分离，再识别人声时间轴（去掉伴奏干扰，更准确）。")
         except ProviderError as exc:
             warnings.append(f"人声分离未执行，直接识别原音频：{exc}")
 
         # Whisper 识别人声，拿句级/词级时间戳（文本以用户歌词为准，不直接用识别文本）
+        # 分离后（纯人声）用 VAD 跳过前奏静音；原音频（有伴奏）关 VAD 以免滤掉第一句人声
         whisper = FasterWhisperProvider()
         whisper_lang = WHISPER_LANG.get(language, "zh")
-        raw = whisper.transcribe(align_audio, language=whisper_lang)
+        raw = whisper.transcribe(align_audio, language=whisper_lang, vad_filter=vocal_separated)
 
         # 把识别结果的句级时间区间展开成字符级 token，再按 SequenceMatcher 把用户歌词对齐上去
         tokens = segments_to_tokens(raw["segments"])

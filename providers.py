@@ -16,7 +16,7 @@ class FasterWhisperProvider:
     name = "local-faster-whisper"
     _model = None
 
-    def transcribe(self, audio_path: Path, language: str = "zh") -> dict[str, Any]:
+    def transcribe(self, audio_path: Path, language: str = "zh", vad_filter: bool = True) -> dict[str, Any]:
         try:
             from faster_whisper import WhisperModel
         except ImportError as exc:
@@ -26,11 +26,13 @@ class FasterWhisperProvider:
             FasterWhisperProvider._model = WhisperModel("small", device="cpu", compute_type="int8")
         model = FasterWhisperProvider._model
 
-        # vad_filter=False：对歌曲很重要。开启 VAD 会把前奏后第一句较弱的人声误滤掉，导致第一句歌词对不上。
+        # vad_filter 由调用方决定：
+        # - 人声分离后的纯人声：开启 VAD 能跳过前奏静音段（否则静音段被识别，前几句挤在一起）
+        # - 原始带伴奏音频：关闭 VAD，否则前奏后第一句较弱人声会被误滤掉
         segments, _ = model.transcribe(
             str(audio_path),
             language=language,
-            vad_filter=False,
+            vad_filter=vad_filter,
             word_timestamps=False,
             condition_on_previous_text=False,
         )
